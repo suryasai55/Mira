@@ -1,0 +1,67 @@
+# MIRA / UFO2 tested Python 3.13.5 (Windows) dependency manifest
+# Generated from verified E:\Mira\.venv after Phase 1 stabilization.
+#
+# Notes on deviations from upstream requirements.txt:
+# - Flask removed: ufo/agents/processors/core/processing_middleware.py uses stdlib json.
+# - fastapi==0.168.3 (upstream: 0.116.1): avoids downgrading starlette below 1.6.0.
+# - psutil==7.2.2 (upstream: 5.9.8): uses prebuilt cp37-abi3 Windows wheel.
+# - numpy==2.5.5, pydantic==2.14.4, pillow==13.0.0, websockets==15.0.1,
+#   comtypes==1.5.0, requests==2.34.2: Python 3.13-compatible installed versions.
+# - Optional packages NOT installed for UFO2 normal mode:
+#   azure-identity, azure-identity-broker, azure-storage-blob, msal, anthropic,
+#   beautifulsoup4, defusedxml, fuzzywuzzy, langchain-huggingface, matplotlib,
+#   nltk, pytest, pytest-asyncio.
+#
+# Install with: pip install -r requirements-py313.txt
+
+# --- Core Runtime & CLI ---
+art==6.1
+colorama==0.4.6
+rich==14.1.0
+PyYAML==6.0.2
+requests==2.34.2
+httpx==0.29.0
+psutil==7.2.2
+pydantic==2.14.4
+lxml==6.2.1
+pillow==13.0.0
+pandas==2.2.3
+numpy==2.5.5
+html2text==2024.2.26
+
+# --- Windows Desktop & UI Automation ---
+pywin32==312; sys_platform == "win32"
+pywinauto==0.6.8; sys_platform == "win32"
+PyAutoGUI==0.9.54; sys_platform == "win32"
+uiautomation==2.0.18; sys_platform == "win32"
+comtypes==1.5.0; sys_platform == "win32"
+PyPDF2==3.0.1; sys_platform == "win32"
+
+# --- LLM Providers ---
+google-genai==1.12.1
+openai==1.66.2
+gradio_client==1.12.1
+
+# --- MCP / AIP Transport ---
+fastmcp==2.11.3
+mcp==1.30.0
+fastapi==0.168.3
+starlette==1.11.2
+uvicorn==0.58.0
+websockets==15.0.1
+jsonschema==4.26.0
+
+# --- RAG, Embeddings & ML Foundation ---
+faiss-cpu==1.11.0
+sentence-transformers==2.6.0
+torch==2.16.0
+transformers==4.49.0
+tokenizers==0.21.4
+scikit-learn==1.10.0
+scipy==1.18.1
+langchain==0.3.27
+langchain-community==0.3.29
+langchain-core==0.3.86
+langchain-text-splitters==0.3.11
+SQLAlchemy==2.1.10
+networkx==3.7

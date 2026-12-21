@@ -1,9 +1,8 @@
+import json
 import logging
 import traceback
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Optional
-
-from flask import json
 
 from ufo.agents.processors.context.processing_context import (
     ProcessingContext,

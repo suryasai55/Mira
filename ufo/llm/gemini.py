@@ -4,10 +4,15 @@ import logging
 import re
 import time
 import random
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from google import genai
-from google.genai.types import GenerateContentConfig, Part, GenerateContentResponse
+from google.genai.types import (
+    Content,
+    GenerateContentConfig,
+    GenerateContentResponse,
+    Part,
+)
 
 from ufo.llm.base import BaseService
 
@@ -69,22 +74,26 @@ class GeminiService(BaseService):
         )
         top_p = top_p if top_p is not None else self.config["TOP_P"]
         max_tokens = max_tokens if max_tokens is not None else self.config["MAX_TOKENS"]
+        system_instruction, processed_messages = self._prepare_messages(messages)
         genai_config = GenerateContentConfig(
             max_output_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
             response_mime_type="application/json",
+            system_instruction=system_instruction,
         )
-
-        processed_messages = self.process_messages(messages)
 
         # Default parameters from OpenAI
         # Ref: _calculate_retry_timeout from https://github.com/openai/openai-python/blob/main/src/openai/_base_client.pys
         initial_delay = 0.5
         max_delay = 8.0
         jitter_factor = 0.25
+        max_attempts = max(1, int(self.max_retry))
+        response: Optional[GenerateContentResponse] = None
+        cost = 0
+        last_error: Optional[Exception] = None
 
-        for attempt in range(self.max_retry):
+        for attempt in range(max_attempts):
             try:
                 if self.json_schema_enabled:
                     response_format = {
@@ -104,8 +113,9 @@ class GeminiService(BaseService):
                         contents=processed_messages,
                         config=genai_config,
                     )
-                prompt_tokens = response.usage_metadata.prompt_token_count
-                completion_tokens = response.usage_metadata.candidates_token_count
+                usage = getattr(response, "usage_metadata", None)
+                prompt_tokens = getattr(usage, "prompt_token_count", 0) or 0
+                completion_tokens = getattr(usage, "candidates_token_count", 0) or 0
                 cost = self.get_cost_estimator(
                     self.api_type,
                     self.model,
@@ -115,45 +125,113 @@ class GeminiService(BaseService):
                 )
                 break
             except Exception as e:
+                last_error = e
+                if attempt >= max_attempts - 1:
+                    logger.error(
+                        f"Gemini API request failed after {max_attempts} attempt(s): {e}"
+                    )
+                    break
                 # Calculate backoff with jitter
                 delay = min(initial_delay * (2**attempt), max_delay)
                 jitter = random.uniform(-jitter_factor * delay, 0)
                 sleep_time = delay + jitter
                 logger.warning(
-                    f"Error during Gemini API request, attempt {attempt+1}/{self.max_retry}: {e}. "
+                    f"Error during Gemini API request, attempt {attempt+1}/{max_attempts}: {e}. "
                     f"Retrying in {sleep_time:.2f}s..."
                 )
                 time.sleep(sleep_time)
 
+        if response is None:
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("Gemini API request failed without a response.")
+
         return self.get_text_from_all_candidates(response), cost
 
-    def process_messages(self, messages: List[Dict[str, str]]) -> List[str]:
+    def _extract_parts(self, raw_content: Any) -> List[Part]:
         """
-        Process the given messages and extract prompts from them.
-        :param messages: The messages to process.
-        :return: A list of prompts extracted from the messages.
+        Convert string or OpenAI-style multimodal content blocks into Gemini Part objects.
         """
+        parts: List[Part] = []
+        if isinstance(raw_content, str):
+            parts.append(Part.from_text(text=raw_content))
+            return parts
 
-        prompt_contents = []
+        if isinstance(raw_content, list):
+            for content in raw_content:
+                if isinstance(content, str):
+                    parts.append(Part.from_text(text=content))
+                elif isinstance(content, dict):
+                    content_type = content.get("type")
+                    if content_type == "text":
+                        parts.append(Part.from_text(text=content["text"]))
+                    elif content_type == "image_url":
+                        blob = self.base64_to_blob(content["image_url"]["url"])
+                        parts.append(
+                            Part.from_bytes(
+                                data=blob["data"], mime_type=blob["mime_type"]
+                            )
+                        )
+        return parts
+
+    def _prepare_messages(
+        self, messages: Any
+    ) -> Tuple[Optional[str], List[Content]]:
+        """
+        Split OpenAI-style messages into Gemini system_instruction and role-preserving Content turns.
+        """
+        system_parts: List[str] = []
+        prompt_contents: List[Content] = []
 
         if isinstance(messages, dict):
             messages = [messages]
+
         for message in messages:
-            if message["role"] == "system":
-                prompt = f"Your general instruction: {message['content']}"
-                prompt_contents.append(prompt)
-            else:
-                for content in message["content"]:
-                    if content["type"] == "text":
-                        prompt = content["text"]
-                        prompt_contents.append(prompt)
-                    elif content["type"] == "image_url":
-                        prompt = self.base64_to_blob(content["image_url"]["url"])
-                        prompt_contents.append(
-                            Part.from_bytes(
-                                data=prompt["data"], mime_type=prompt["mime_type"]
-                            )
+            role = str(message.get("role", "user")).lower()
+            raw_content = message.get("content", "")
+
+            if role == "system":
+                if isinstance(raw_content, str):
+                    if raw_content:
+                        system_parts.append(raw_content)
+                elif isinstance(raw_content, list):
+                    for block in raw_content:
+                        if isinstance(block, str) and block:
+                            system_parts.append(block)
+                        elif isinstance(block, dict) and block.get("type") == "text":
+                            text = block.get("text", "")
+                            if text:
+                                system_parts.append(text)
+                continue
+
+            gemini_role = "model" if role in ("assistant", "model") else "user"
+            parts = self._extract_parts(raw_content)
+            if parts:
+                prompt_contents.append(Content(role=gemini_role, parts=parts))
+
+        system_instruction = "\n\n".join(system_parts) if system_parts else None
+        return system_instruction, prompt_contents
+
+    def process_messages(self, messages: List[Dict[str, Any]]) -> List[Content]:
+        """
+        Process the given messages into Gemini Content objects while preserving roles.
+        System messages are folded as a leading user instruction block for standalone callers.
+        :param messages: The messages to process.
+        :return: A list of Gemini Content objects.
+        """
+        system_instruction, prompt_contents = self._prepare_messages(messages)
+        if system_instruction:
+            prompt_contents.insert(
+                0,
+                Content(
+                    role="user",
+                    parts=[
+                        Part.from_text(
+                            text=f"Your general instruction: {system_instruction}"
                         )
+                    ],
+                ),
+            )
         return prompt_contents
 
     def base64_to_blob(self, base64_str: str) -> Dict[str, str]:
