@@ -271,10 +271,12 @@ class ControlReceiver(ReceiverBasic):
 
         if control_focus:
             self.control.set_focus()
-            result = self.atomic_execution("type_keys", {"keys": keys})
+            result = self.atomic_execution(
+                "type_keys", {"keys": keys, "with_spaces": True}
+            )
         else:
             try:
-                self.application.type_keys(keys=keys)
+                self.application.type_keys(keys=keys, with_spaces=True)
                 result = ""
             except Exception as e:
                 result = f"An error occurred: {e}"
