@@ -168,3 +168,81 @@ def authorize_batch_item(
     return get_risk_engine().authorize(
         request, assessment, approved=approved, approved_by=approved_by
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.2 Evidence-Based Verification runtime hooks (default OFF)
+# ---------------------------------------------------------------------------
+
+_verification_override_enabled: Optional[bool] = None
+_shared_verifier: Optional[Any] = None
+
+
+def is_verification_enabled() -> bool:
+    """Return whether MIRA's Verification Engine is active (defaults to False)."""
+    if _verification_override_enabled is not None:
+        return _verification_override_enabled
+    return bool(load_mira_config().get("enable_verification", False))
+
+
+def set_verification_runtime(
+    *,
+    enabled: Optional[bool] = None,
+    verifier: Optional[Any] = None,
+) -> None:
+    """Test/runtime hook to toggle verification without mutating mira_config.yaml."""
+    global _verification_override_enabled, _shared_verifier
+    with _lock:
+        _verification_override_enabled = enabled
+        _shared_verifier = verifier
+
+
+def reset_verification_runtime() -> None:
+    """Reset verification runtime overrides back to YAML config defaults."""
+    set_verification_runtime(enabled=None, verifier=None)
+
+
+def get_verifier():
+    """Return shared Verifier instance initialized from mira_config.yaml."""
+    global _shared_verifier
+    with _lock:
+        if _shared_verifier is None:
+            from mira.verification.evidence_collector import EvidenceCollector
+            from mira.verification.verifier import Verifier
+
+            cfg = load_mira_config().get("verification", {})
+            collector = EvidenceCollector(
+                max_file_read_bytes=int(cfg.get("max_file_read_bytes", 262_144))
+            )
+            _shared_verifier = Verifier(evidence_collector=collector)
+        return _shared_verifier
+
+
+def verify_action(
+    *,
+    tool_name: str,
+    arguments: Optional[Dict[str, Any]] = None,
+    tool_type: str = "action",
+    agent_name: str = "",
+    action_id: Optional[str] = None,
+    target: Optional[TargetContext] = None,
+    execution_result: Any = None,
+    action_started_at: Optional[float] = None,
+    screenshot_path: str = "",
+):
+    """Run deterministic post-action verification and return a VerificationResult."""
+    request = build_action_request(
+        tool_name=tool_name,
+        arguments=arguments,
+        tool_type=tool_type,
+        agent_name=agent_name,
+        action_id=action_id,
+        target=target,
+    )
+    return get_verifier().verify(
+        request=request,
+        target=request.target,
+        execution_result=execution_result,
+        action_started_at=action_started_at,
+        screenshot_path=screenshot_path,
+    )

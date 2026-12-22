@@ -14,6 +14,9 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "enable_memory": False,
     "enable_verification": False,
     "enable_recovery": False,
+    "verification": {
+        "max_file_read_bytes": 262144,
+    },
     "risk_engine": {
         "approval_ttl_seconds": 120,
         "audit_log_path": "logs/mira_audit.jsonl",

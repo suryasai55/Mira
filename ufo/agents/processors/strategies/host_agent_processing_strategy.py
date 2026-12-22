@@ -767,6 +767,9 @@ class HostActionExecutionStrategy(BaseProcessingStrategy):
             self.logger.info(f"Executing action: {function_name}")
 
             # Execute the appropriate action based on function name
+            import time as _time
+
+            action_started_at = _time.time()
             if function_name == self.SELECT_APPLICATION_COMMAND:
                 execution_result = await self._execute_application_selection(
                     parsed_response, target_registry, command_dispatcher
@@ -804,6 +807,29 @@ class HostActionExecutionStrategy(BaseProcessingStrategy):
             action_info = self._create_action_info(
                 parsed_response, execution_result, target_registry, selected_target_id
             )
+
+            # MIRA Phase 2.2 post-action verification (observational only; default OFF).
+            from mira.integrations.ufo_adapter import (
+                build_target_context as mira_build_target_context,
+                is_verification_enabled as mira_verification_enabled,
+                verify_action as mira_verify_action,
+            )
+
+            if mira_verification_enabled() and function_name:
+                target_ctx = mira_build_target_context(
+                    process_name=selected_application_root,
+                    window_info=action_info.target,
+                )
+                vr = mira_verify_action(
+                    tool_name=function_name,
+                    arguments=parsed_response.arguments or {},
+                    tool_type="action",
+                    agent_name="HostAgent",
+                    target=target_ctx,
+                    execution_result=execution_result[0] if execution_result else None,
+                    action_started_at=action_started_at,
+                )
+                context.set_local("mira_verification_results", [vr])
 
             return ProcessingResult(
                 success=True,

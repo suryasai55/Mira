@@ -2,9 +2,12 @@
 # All feature flags default to false so original UFO2 baseline behavior is preserved.
 
 enable_risk_engine: false
-enable_memory: false        # Reserved for Phase 2.2 (not implemented yet)
-enable_verification: false  # Reserved for Phase 2.3 (not implemented yet)
-enable_recovery: false      # Reserved for Phase 2.4 (not implemented yet)
+enable_memory: false        # Reserved for Phase 2.3+ (not implemented yet)
+enable_verification: false  # Phase 2.2 Evidence-Based Verification Engine
+enable_recovery: false      # Reserved for Phase 2.4+ (not implemented yet)
+
+verification:
+  max_file_read_bytes: 262144
 
 risk_engine:
   approval_ttl_seconds: 120

@@ -1504,6 +1504,7 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 if action.status == "CONFIRM":
                     action.status = "CONTINUE"
 
+            action_started_at = time.time()
             if mira_blocked_results is not None:
                 execution_results = mira_blocked_results
                 decision = False
@@ -1530,6 +1531,38 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 actions,
                 execution_results,
             )
+
+            # MIRA Phase 2.2 post-action verification (observational only; default OFF).
+            mira_verification_results = None
+            from mira.integrations.ufo_adapter import (
+                is_verification_enabled as mira_verification_enabled,
+                verify_action as mira_verify_action,
+            )
+
+            if decision is not False and mira_verification_enabled():
+                proc_name = str(context.get_local("application_process_name") or "")
+                win_info = context.get_local("application_window_info")
+                mira_verification_results = []
+                for idx, action in enumerate(actions):
+                    ctrl_id = action.arguments.get("id") if action.arguments else None
+                    ctrl_target = (annotation_dict or {}).get(ctrl_id) if ctrl_id is not None else None
+                    target_ctx = mira_build_target_context(
+                        process_name=proc_name,
+                        window_info=win_info,
+                        control_target=ctrl_target,
+                    )
+                    exec_res = execution_results[idx] if idx < len(execution_results) else None
+                    vr = mira_verify_action(
+                        tool_name=action.function,
+                        arguments=action.arguments or {},
+                        tool_type="action",
+                        agent_name=getattr(agent, "name", "AppAgent"),
+                        target=target_ctx,
+                        execution_result=exec_res,
+                        action_started_at=action_started_at,
+                    )
+                    mira_verification_results.append(vr)
+                context.set_local("mira_verification_results", mira_verification_results)
 
             # Print action info
             action_info = ListActionCommandInfo(actions)
