@@ -268,15 +268,26 @@ class ControlReceiver(ReceiverBasic):
         control_focus = params.get("control_focus", True)
         keys = params.get("keys", "")
         keys = TextTransformer.transform_text(keys, "all")
+        system_cfg = getattr(ufo_config, "system", None)
+        inter_key_pause = getattr(system_cfg, "input_text_inter_key_pause", None)
 
         if control_focus:
             self.control.set_focus()
             result = self.atomic_execution(
-                "type_keys", {"keys": keys, "with_spaces": True}
+                "type_keys",
+                {
+                    "keys": keys,
+                    "pause": inter_key_pause,
+                    "with_spaces": True,
+                },
             )
         else:
             try:
-                self.application.type_keys(keys=keys, with_spaces=True)
+                self.application.type_keys(
+                    keys=keys,
+                    pause=inter_key_pause,
+                    with_spaces=True,
+                )
                 result = ""
             except Exception as e:
                 result = f"An error occurred: {e}"
@@ -284,7 +295,7 @@ class ControlReceiver(ReceiverBasic):
             try:
                 if control_focus and self.control:
                     self.control.set_focus()
-                pyautogui.write(keys, interval=ufo_config.system.input_text_inter_key_pause)
+                pyautogui.write(keys, interval=inter_key_pause or 0.0)
             except Exception as fallback_error:
                 return f"An error occurred: {fallback_error}"
         return keys
