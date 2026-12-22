@@ -917,7 +917,9 @@ class AppLLMInteractionStrategy(BaseProcessingStrategy):
                         app_context=str(application_process_name or ""),
                     )
                     if mem_items:
-                        knowledge_retrieved.setdefault("experience_examples", []).extend(
+                        # Inject untrusted historical memory into USER-level dynamic_knowledge
+                        # (offline_docs), NEVER into SYSTEM-level dynamic_examples.
+                        knowledge_retrieved.setdefault("offline_docs", []).extend(
                             mem_items
                         )
                         context.set_local("mira_retrieved_memories", mem_items)

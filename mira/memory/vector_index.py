@@ -112,6 +112,14 @@ class VectorIndex:
         with self._lock:
             return int(self._index.ntotal) if self._index is not None else 0
 
+    def ids(self) -> set[int]:
+        """Return the set of explicit int64 vector IDs currently stored in FAISS."""
+        with self._lock:
+            if self._index is None or self._index.ntotal == 0:
+                return set()
+            arr = faiss.vector_to_array(self._index.id_map)
+            return {int(v) for v in arr.tolist()}
+
     @property
     def dimension(self) -> Optional[int]:
         return self._dimension

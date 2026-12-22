@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Callable, List, Optional
 
 from mira.memory.memory_store import MemoryStore
@@ -9,6 +10,8 @@ from mira.memory.models import MemoryCategory, RetrievedMemory
 from mira.memory.vector_index import VectorIndex
 from mira.safety.policy import redact_sensitive_data
 from mira.verification.schemas import VerificationStatus
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryRetriever:
@@ -52,12 +55,17 @@ class MemoryRetriever:
         if k <= 0:
             return []
 
-        db_count = self.store.count()
-        if db_count == 0:
+        db_ids = self.store.list_vector_ids()
+        if not db_ids:
+            if self.vector_index.count > 0 and self._rebuild_callback:
+                self._rebuild_callback()
             return []
 
-        # Rebuild automatically if index is missing, corrupted, or out of sync with SQLite.
-        if (self.vector_index.needs_rebuild or self.vector_index.count != db_count) and self._rebuild_callback:
+        # Rebuild automatically on missing/corrupt index or exact ID-set drift (not just count).
+        if (
+            self.vector_index.needs_rebuild
+            or self.vector_index.ids() != db_ids
+        ) and self._rebuild_callback:
             self._rebuild_callback()
 
         if self.vector_index.count == 0:
@@ -67,9 +75,15 @@ class MemoryRetriever:
         if app_context.strip():
             query_text += f"\nApp: {app_context.strip()}"
 
-        query_vec = self.vector_index.embed(query_text)
-        # Fetch extra candidates so metadata filtering/boosting doesn't starve top_k.
-        raw_hits = self.vector_index.search(query_vec, top_k=min(max(k * 3, k), self.vector_index.count))
+        try:
+            query_vec = self.vector_index.embed(query_text)
+            # Fetch extra candidates so metadata filtering/boosting doesn't starve top_k.
+            raw_hits = self.vector_index.search(
+                query_vec, top_k=min(max(k * 3, k), self.vector_index.count)
+            )
+        except Exception as exc:
+            logger.warning("Memory retrieval failed safely: %s", exc)
+            return []
 
         ranked: List[RetrievedMemory] = []
         app_lower = app_context.strip().lower()

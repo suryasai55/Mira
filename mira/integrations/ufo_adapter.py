@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 from mira.config import load_mira_config
 from mira.core.schemas import (
@@ -304,10 +307,14 @@ def retrieve_memories_for_prompt(
     app_context: str = "",
     top_k: Optional[int] = None,
 ) -> list[str]:
-    """Retrieve and format verified long-term memories for planner prompt injection."""
-    mgr = get_memory_manager()
-    items = mgr.retrieve(query, app_context=app_context, top_k=top_k)
-    return mgr.format_for_planner(items)
+    """Retrieve and format verified long-term memories safely (never crashes UFO2)."""
+    try:
+        mgr = get_memory_manager()
+        items = mgr.retrieve(query, app_context=app_context, top_k=top_k)
+        return mgr.format_for_planner(items)
+    except Exception as exc:
+        logger.warning("MIRA memory retrieval failed safely (continuing without memory): %s", exc)
+        return []
 
 
 def record_verified_memory(
@@ -322,19 +329,23 @@ def record_verified_memory(
     provenance: str = "ufo_app_agent",
     metadata: Optional[Dict[str, Any]] = None,
 ):
-    """Evaluate and persist an experience via MemoryManager (only verified successes admitted)."""
-    from mira.memory.models import MemoryCategory, MemoryWriteCandidate
+    """Evaluate and persist an experience safely (never crashes UFO2)."""
+    try:
+        from mira.memory.models import MemoryCategory, MemoryWriteCandidate
 
-    candidate = MemoryWriteCandidate(
-        task_description=task_description,
-        task_category=MemoryCategory.EPISODIC,
-        app_context=app_context,
-        verified_outcome=verified_outcome,
-        execution_summary=execution_summary,
-        execution_succeeded=execution_succeeded,
-        authorized=authorized,
-        verification_result=verification_result,
-        provenance=provenance,
-        metadata=dict(metadata or {}),
-    )
-    return get_memory_manager().store_verified_experience(candidate)
+        candidate = MemoryWriteCandidate(
+            task_description=task_description,
+            task_category=MemoryCategory.EPISODIC,
+            app_context=app_context,
+            verified_outcome=verified_outcome,
+            execution_summary=execution_summary,
+            execution_succeeded=execution_succeeded,
+            authorized=authorized,
+            verification_result=verification_result,
+            provenance=provenance,
+            metadata=dict(metadata or {}),
+        )
+        return get_memory_manager().store_verified_experience(candidate)
+    except Exception as exc:
+        logger.warning("MIRA memory write failed safely (continuing normally): %s", exc)
+        return None

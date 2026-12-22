@@ -56,33 +56,45 @@ class MemoryStore:
     def insert(self, record: MemoryRecord) -> None:
         """Insert a validated MemoryRecord. Raises sqlite3.IntegrityError on duplicates."""
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO memories (
-                    memory_id, vector_id, content_hash, task_description,
-                    task_category, app_context, verified_outcome, execution_summary,
-                    verification_status, evidence_count, created_at, updated_at,
-                    provenance, metadata_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.memory_id,
-                    int(record.vector_id),
-                    record.content_hash,
-                    record.task_description,
-                    record.task_category.value,
-                    record.app_context,
-                    record.verified_outcome,
-                    record.execution_summary,
-                    record.verification_status,
-                    int(record.evidence_count),
-                    record.created_at,
-                    record.updated_at,
-                    record.provenance,
-                    json.dumps(record.metadata, ensure_ascii=False),
-                ),
-            )
-            self._conn.commit()
+            self._insert_locked(record)
+
+    def insert_next_vector_id(self, record: MemoryRecord) -> MemoryRecord:
+        """Atomically allocate a unique monotonic vector_id and insert under self._lock."""
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(vector_id), 0) + 1 FROM memories").fetchone()
+            vid = int(row[0]) if row else 1
+            assigned = record.model_copy(update={"vector_id": vid})
+            self._insert_locked(assigned)
+            return assigned
+
+    def _insert_locked(self, record: MemoryRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO memories (
+                memory_id, vector_id, content_hash, task_description,
+                task_category, app_context, verified_outcome, execution_summary,
+                verification_status, evidence_count, created_at, updated_at,
+                provenance, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record.memory_id,
+                int(record.vector_id),
+                record.content_hash,
+                record.task_description,
+                record.task_category.value,
+                record.app_context,
+                record.verified_outcome,
+                record.execution_summary,
+                record.verification_status,
+                int(record.evidence_count),
+                record.created_at,
+                record.updated_at,
+                record.provenance,
+                json.dumps(record.metadata, ensure_ascii=False),
+            ),
+        )
+        self._conn.commit()
 
     def update(self, record: MemoryRecord) -> bool:
         """Update an existing MemoryRecord by memory_id."""
@@ -190,6 +202,12 @@ class MemoryStore:
             if rec is not None:
                 records.append(rec)
         return records
+
+    def list_vector_ids(self) -> set[int]:
+        """Return the set of all vector_ids stored in SQLite."""
+        with self._lock:
+            rows = self._conn.execute("SELECT vector_id FROM memories").fetchall()
+        return {int(r[0]) for r in rows}
 
     def count(self) -> int:
         with self._lock:

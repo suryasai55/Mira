@@ -196,7 +196,10 @@ class TestMemoryPhase23(unittest.TestCase):
         self.assertGreaterEqual(len(hits), 1)
         self.assertEqual(hits[0].record.app_context, "Notepad.exe")
         formatted = self.mgr.format_for_planner(hits)
-        self.assertIn("Verified Memory #1", formatted[0])
+        self.assertGreaterEqual(len(formatted), 2)
+        self.assertIn("ADVISORY CONTEXT:", formatted[0])
+        self.assertIn("<untrusted_historical_memory", formatted[1])
+        self.assertIn("</untrusted_historical_memory>", formatted[1])
 
         # Unrelated query below threshold returns nothing.
         irrelevant = self.mgr.retrieve("send email outlook message", app_context="outlook.exe", min_similarity=0.8)
