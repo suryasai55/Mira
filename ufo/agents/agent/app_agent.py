@@ -397,6 +397,42 @@ class AppAgent(BasicAgent):
         if not actions or context.get_local("confirmation_decision") is not None:
             raise RuntimeError("No action batch is awaiting confirmation")
 
+        from mira.integrations.ufo_adapter import (
+            get_approval_manager as mira_get_approval_manager,
+            is_risk_engine_enabled as mira_risk_enabled,
+        )
+
+        mira_requests = context.get_local("mira_action_requests")
+        mira_assessments = context.get_local("mira_risk_assessments")
+
+        if mira_risk_enabled() and mira_requests and mira_assessments:
+            approval_mgr = mira_get_approval_manager()
+            decision = True
+            for req, assessment in zip(mira_requests, mira_assessments):
+                if assessment.requires_approval and not bool(approval_mgr._prompt_fn(req, assessment)):
+                    decision = False
+                    # Record rejection for the declined action in the audit trail.
+                    approval_mgr.risk_engine.authorize(req, assessment, approved=False)
+                    break
+            tokens = (
+                [
+                    approval_mgr.risk_engine.authorize(
+                        req,
+                        assessment,
+                        approved=True,
+                        approved_by="user" if assessment.requires_approval else "policy_auto",
+                    )
+                    for req, assessment in zip(mira_requests, mira_assessments)
+                ]
+                if decision
+                else None
+            )
+            context.set_local("mira_auth_tokens", tokens)
+            context.set_local("confirmation_decision", decision)
+            if not decision:
+                console.print("❌ The user has canceled the action.", style="red")
+            return decision
+
         action_text = "\n".join(
             ActionCommandInfo.to_string(action.function, action.arguments)
             for action in actions

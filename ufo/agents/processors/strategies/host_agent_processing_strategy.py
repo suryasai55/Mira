@@ -967,16 +967,60 @@ class HostActionExecutionStrategy(BaseProcessingStrategy):
                 f"Executing generic command: {function_name} with args: {arguments}"
             )
 
-            # Execute command
-            execution_result = await command_dispatcher.execute_commands(
-                [
-                    Command(
-                        tool_name=function_name,
-                        parameters=arguments,
-                        tool_type="action",
-                    )
-                ]
+            # Execute command (optionally gated by MIRA RiskEngine when enabled)
+            from mira.integrations.ufo_adapter import (
+                assess_action as mira_assess_action,
+                authorize_batch_item as mira_authorize_batch_item,
+                get_approval_manager as mira_get_approval_manager,
+                is_risk_engine_enabled as mira_risk_enabled,
             )
+            from mira.core.schemas import PolicyDecision as MiraPolicyDecision
+            from mira.intelligence.risk_engine import PolicyViolationError as MiraPolicyViolation
+
+            cmd = Command(
+                tool_name=function_name,
+                parameters=arguments,
+                tool_type="action",
+            )
+            if mira_risk_enabled():
+                req, assessment = mira_assess_action(
+                    tool_name=function_name,
+                    arguments=arguments,
+                    tool_type="action",
+                    agent_name="HostAgent",
+                    llm_suggested_status=getattr(parsed_response, "status", "") or "",
+                )
+                if assessment.decision == MiraPolicyDecision.BLOCK:
+                    try:
+                        mira_authorize_batch_item(req, assessment, approved=False)
+                    except MiraPolicyViolation as exc:
+                        return [
+                            Result(
+                                status=ResultStatus.FAILURE,
+                                error=f"MIRA policy blocked HostAgent command: {exc}",
+                                result=None,
+                            )
+                        ]
+                if assessment.requires_approval:
+                    token = mira_get_approval_manager().request_approval(req, assessment)
+                    if token is None:
+                        return [
+                            Result(
+                                status=ResultStatus.SKIPPED,
+                                result="User declined MIRA approval for HostAgent command",
+                            )
+                        ]
+                else:
+                    token = mira_authorize_batch_item(
+                        req, assessment, approved=True, approved_by="policy_auto"
+                    )
+                execution_result = await command_dispatcher.execute_commands(
+                    [cmd],
+                    authorization_tokens=[token],
+                    target_contexts=[req.target],
+                )
+            else:
+                execution_result = await command_dispatcher.execute_commands([cmd])
 
             return execution_result
 

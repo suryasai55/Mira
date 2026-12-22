@@ -1351,6 +1351,21 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
 
             pending_actions = context.get_local("pending_actions")
             decision = context.get_local("confirmation_decision")
+            mira_tokens = None
+            mira_targets = None
+            mira_blocked_results = None
+
+            from mira.integrations.ufo_adapter import (
+                assess_action as mira_assess_action,
+                authorize_batch_item as mira_authorize_batch_item,
+                build_target_context as mira_build_target_context,
+                is_risk_engine_enabled as mira_risk_enabled,
+            )
+            from mira.core.schemas import PolicyDecision as MiraPolicyDecision
+            from mira.intelligence.risk_engine import PolicyViolationError as MiraPolicyViolation
+
+            risk_enabled = mira_risk_enabled()
+
             if pending_actions is None:
                 response_actions = parsed_response.action
                 actions = (
@@ -1358,7 +1373,82 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                     if isinstance(response_actions, ActionCommandInfo)
                     else response_actions or []
                 )
-                if ufo_config.system.safe_guard and any(
+
+                if risk_enabled and actions:
+                    proc_name = str(context.get_local("application_process_name") or "")
+                    win_info = context.get_local("application_window_info")
+                    mira_requests = []
+                    mira_assessments = []
+                    needs_approval = False
+                    blocked_error = None
+
+                    for action in actions:
+                        ctrl_id = action.arguments.get("id") if action.arguments else None
+                        ctrl_target = (annotation_dict or {}).get(ctrl_id) if ctrl_id is not None else None
+                        is_ambiguous = bool(ctrl_id is not None and ctrl_target is None)
+                        target_ctx = mira_build_target_context(
+                            process_name=proc_name,
+                            window_info=win_info,
+                            control_target=ctrl_target,
+                            is_ambiguous=is_ambiguous,
+                        )
+                        req, assessment = mira_assess_action(
+                            tool_name=action.function,
+                            arguments=action.arguments or {},
+                            tool_type="action",
+                            agent_name=getattr(agent, "name", "AppAgent"),
+                            llm_suggested_status=action.status or "",
+                            target=target_ctx,
+                        )
+                        mira_requests.append(req)
+                        mira_assessments.append(assessment)
+                        if assessment.decision == MiraPolicyDecision.BLOCK:
+                            try:
+                                mira_authorize_batch_item(req, assessment, approved=False)
+                            except MiraPolicyViolation as exc:
+                                blocked_error = str(exc)
+                        elif assessment.requires_approval:
+                            needs_approval = True
+
+                    if blocked_error is not None:
+                        mira_blocked_results = [
+                            Result(
+                                status=ResultStatus.FAILURE,
+                                error=f"MIRA policy blocked action batch: {blocked_error}",
+                                result=None,
+                            )
+                            for _ in actions
+                        ]
+                    elif needs_approval or (
+                        ufo_config.system.safe_guard
+                        and any(action.status == "CONFIRM" for action in actions)
+                    ):
+                        pending_actions = [
+                            action.model_copy(deep=True) for action in actions
+                        ]
+                        for action in pending_actions:
+                            action.result = Result(status=ResultStatus.NONE)
+                            target = (annotation_dict or {}).get(action.arguments.get("id"))
+                            action.target = target.model_copy(deep=True) if target else None
+                        context.update_local(
+                            {
+                                "pending_actions": pending_actions,
+                                "confirmation_decision": None,
+                                "mira_action_requests": mira_requests,
+                                "mira_risk_assessments": mira_assessments,
+                                "mira_auth_tokens": None,
+                            }
+                        )
+                        decision = None
+                    else:
+                        # LOW or unambiguous safe MEDIUM: auto-issue single-use tokens.
+                        mira_tokens = [
+                            mira_authorize_batch_item(r, a, approved=True, approved_by="policy_auto")
+                            for r, a in zip(mira_requests, mira_assessments)
+                        ]
+                        mira_targets = [r.target for r in mira_requests]
+
+                elif ufo_config.system.safe_guard and any(
                     action.status == "CONFIRM" for action in actions
                 ):
                     # Snapshot the entire batch: approval must not authorize a later response.
@@ -1394,6 +1484,10 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                         },
                         phase=ProcessingPhase.ACTION_EXECUTION,
                     )
+                if risk_enabled and decision is True:
+                    mira_tokens = context.get_local("mira_auth_tokens")
+                    stored_requests = context.get_local("mira_action_requests") or []
+                    mira_targets = [r.target for r in stored_requests] if stored_requests else None
 
             # Consume before awaiting dispatch, including when dispatch fails or is cancelled.
             context.update_local(
@@ -1401,13 +1495,19 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                     "pending_actions": None,
                     "confirmation_decision": None,
                     "action_execution_started": True,
+                    "mira_auth_tokens": None,
+                    "mira_action_requests": None,
+                    "mira_risk_assessments": None,
                 }
             )
             for action in actions:
                 if action.status == "CONFIRM":
                     action.status = "CONTINUE"
 
-            if decision is False:
+            if mira_blocked_results is not None:
+                execution_results = mira_blocked_results
+                decision = False
+            elif decision is False:
                 self.logger.info("User declined the action batch; no commands dispatched")
                 execution_results = [
                     Result(
@@ -1418,7 +1518,10 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 ]
             else:
                 execution_results = await self._execute_app_action(
-                    command_dispatcher, actions
+                    command_dispatcher,
+                    actions,
+                    authorization_tokens=mira_tokens,
+                    target_contexts=mira_targets,
                 )
 
             # Create action info for memory
@@ -1483,6 +1586,8 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
         self,
         command_dispatcher: BasicCommandDispatcher,
         actions: ActionCommandInfo | List[ActionCommandInfo],
+        authorization_tokens: Optional[List[Any]] = None,
+        target_contexts: Optional[List[Any]] = None,
     ) -> List[Result]:
         """
         Execute the specific action from the response.
@@ -1496,22 +1601,35 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
 
         try:
             commands = []
+            filtered_tokens = [] if authorization_tokens is not None else None
+            filtered_targets = [] if target_contexts is not None else None
 
             if isinstance(actions, ActionCommandInfo):
                 actions = [actions]
 
-            for action in actions:
+            for idx, action in enumerate(actions):
                 if not action.function:
                     continue
                 command = self._action_to_command(action)
                 commands.append(command)
+                if filtered_tokens is not None and idx < len(authorization_tokens):
+                    filtered_tokens.append(authorization_tokens[idx])
+                if filtered_targets is not None and idx < len(target_contexts):
+                    filtered_targets.append(target_contexts[idx])
 
             # Use the command dispatcher to execute the action
             if not command_dispatcher:
                 raise ValueError("Command dispatcher not available")
 
             # Execute the command
-            execution_result = await command_dispatcher.execute_commands(commands)
+            if filtered_tokens is not None or filtered_targets is not None:
+                execution_result = await command_dispatcher.execute_commands(
+                    commands,
+                    authorization_tokens=filtered_tokens,
+                    target_contexts=filtered_targets,
+                )
+            else:
+                execution_result = await command_dispatcher.execute_commands(commands)
 
             return execution_result
 

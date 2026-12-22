@@ -1,0 +1,20 @@
+# MIRA Phase 2 Configuration
+# All feature flags default to false so original UFO2 baseline behavior is preserved.
+
+enable_risk_engine: false
+enable_memory: false        # Reserved for Phase 2.2 (not implemented yet)
+enable_verification: false  # Reserved for Phase 2.3 (not implemented yet)
+enable_recovery: false      # Reserved for Phase 2.4 (not implemented yet)
+
+risk_engine:
+  approval_ttl_seconds: 120
+  audit_log_path: "logs/mira_audit.jsonl"
+  block_critical: true
+  require_approval_for_ambiguous_medium: true
+  allow_listed_launch_apps:
+    - notepad
+    - notepad.exe
+    - calc
+    - calc.exe
+    - mspaint
+    - mspaint.exe

@@ -91,18 +91,94 @@ class LocalCommandDispatcher(BasicCommandDispatcher):
         self.command_router = CommandRouter(self.computer_manager)
 
     async def execute_commands(
-        self, commands: List[Command], timeout=6000
+        self,
+        commands: List[Command],
+        timeout=6000,
+        authorization_tokens: Optional[List[Any]] = None,
+        target_contexts: Optional[List[Any]] = None,
     ) -> Optional[List[Result]]:
         """
         Publish commands to the command dispatcher and wait for the result.
         :param commands: The list of commands to publish.
         :param timeout: The timeout for waiting for the result.
+        :param authorization_tokens: Optional MIRA single-use authorization tokens (1 per command).
+        :param target_contexts: Optional MIRA TargetContext objects (1 per command).
         :return: The list of results from the commands, or None if timed out.
         """
         from ufo.module.context import ContextNames
+        from mira.integrations.ufo_adapter import (
+            build_action_request,
+            build_target_context,
+            get_risk_engine,
+            is_risk_engine_enabled,
+        )
+        from mira.core.schemas import PolicyDecision
+        from mira.intelligence.risk_engine import PolicyViolationError
 
         for command in commands:
             command.call_id = str(uuid.uuid4())
+
+        # MIRA Phase 2.1 defense-in-depth enforcement (inactive when enable_risk_engine is false).
+        if is_risk_engine_enabled():
+            risk_engine = get_risk_engine()
+            proc_name = str(self.session.context.get(ContextNames.APPLICATION_PROCESS_NAME) or "")
+            win_info = self.session.context.get(ContextNames.APPLICATION_WINDOW_INFO)
+            for idx, command in enumerate(commands):
+                if command.tool_type != "action":
+                    continue
+                target_ctx = (
+                    target_contexts[idx]
+                    if target_contexts is not None and idx < len(target_contexts) and target_contexts[idx] is not None
+                    else build_target_context(process_name=proc_name, window_info=win_info)
+                )
+                req = build_action_request(
+                    tool_name=command.tool_name,
+                    arguments=command.parameters or {},
+                    tool_type=command.tool_type,
+                    agent_name=str(getattr(self.session, "current_agent_class", "") or ""),
+                    action_id=command.call_id,
+                    target=target_ctx,
+                )
+                token = (
+                    authorization_tokens[idx]
+                    if authorization_tokens is not None and idx < len(authorization_tokens)
+                    else None
+                )
+                try:
+                    if token is not None:
+                        risk_engine.verify_and_consume(req, token)
+                    else:
+                        assessment = risk_engine.assess(req)
+                        if assessment.decision != PolicyDecision.ALLOW:
+                            # Blocks CRITICAL and unapproved HIGH/ambiguous MEDIUM bypass attempts.
+                            risk_engine.verify_and_consume(req, None)
+                        else:
+                            risk_engine.audit_logger.record(
+                                action_id=req.action_id,
+                                action_digest=assessment.action_digest,
+                                agent_name=req.agent_name,
+                                tool_name=req.tool_name,
+                                risk_level=assessment.risk_level.value,
+                                reasons=assessment.reasons,
+                                target_identity=req.target.identity_dict(),
+                                approval_decision="AUTO_ALLOWED",
+                                authorization_result="ALLOWED_NO_TOKEN_REQUIRED",
+                                policy_outcome=assessment.decision.value,
+                                arguments=req.arguments,
+                            )
+                except PolicyViolationError as exc:
+                    self.logger.warning(
+                        f"MIRA RiskEngine blocked command '{command.tool_name}': {exc}"
+                    )
+                    return [
+                        Result(
+                            status=ResultStatus.FAILURE,
+                            error=f"MIRA policy blocked command: {exc}",
+                            result=None,
+                            call_id=command.call_id,
+                        )
+                        for _ in commands
+                    ]
 
         try:
             action_results = await asyncio.wait_for(
