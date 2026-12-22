@@ -168,13 +168,12 @@ class Verifier:
         else:
             collected = list(evidence)
 
-        # Prevent stale evidence from being attributed to a newer action.
+        # Prevent stale or untimestamped evidence from being attributed to a newer action.
         if action_started_at is not None:
             for item in collected:
                 if (
                     item.evidence_type != EvidenceType.TOOL_RESPONSE
-                    and item.collected_epoch > 0.0
-                    and item.collected_epoch < action_started_at
+                    and (item.collected_epoch <= 0.0 or item.collected_epoch < action_started_at)
                 ):
                     item.stale = True
 

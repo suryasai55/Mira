@@ -919,9 +919,18 @@ class AppLLMInteractionStrategy(BaseProcessingStrategy):
                     if mem_items:
                         # Inject untrusted historical memory into USER-level dynamic_knowledge
                         # (offline_docs), NEVER into SYSTEM-level dynamic_examples.
-                        knowledge_retrieved.setdefault("offline_docs", []).extend(
-                            mem_items
-                        )
+                        # Upstream external_knowledge_prompt_helper() returns offline_docs as str.
+                        existing_offline = knowledge_retrieved.get("offline_docs", "")
+                        if isinstance(existing_offline, list):
+                            existing_offline.extend(mem_items)
+                            knowledge_retrieved["offline_docs"] = existing_offline
+                        else:
+                            mem_block = "\n\n".join(mem_items)
+                            knowledge_retrieved["offline_docs"] = (
+                                f"{existing_offline}\n\n{mem_block}".strip()
+                                if existing_offline
+                                else mem_block
+                            )
                         context.set_local("mira_retrieved_memories", mem_items)
 
             # Step 3: Build comprehensive prompt
@@ -1374,6 +1383,7 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
             decision = context.get_local("confirmation_decision")
             mira_tokens = None
             mira_targets = None
+            mira_requests = None
             mira_blocked_results = None
 
             from mira.integrations.ufo_adapter import (
@@ -1508,19 +1518,23 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 if risk_enabled and decision is True:
                     mira_tokens = context.get_local("mira_auth_tokens")
                     stored_requests = context.get_local("mira_action_requests") or []
+                    mira_requests = stored_requests if stored_requests else None
                     mira_targets = [r.target for r in stored_requests] if stored_requests else None
 
             # Consume before awaiting dispatch, including when dispatch fails or is cancelled.
-            context.update_local(
-                {
-                    "pending_actions": None,
-                    "confirmation_decision": None,
-                    "action_execution_started": True,
-                    "mira_auth_tokens": None,
-                    "mira_action_requests": None,
-                    "mira_risk_assessments": None,
-                }
-            )
+            consume_updates = {
+                "pending_actions": None,
+                "confirmation_decision": None,
+                "action_execution_started": True,
+                "mira_auth_tokens": None,
+                "mira_action_requests": None,
+                "mira_risk_assessments": None,
+            }
+            # Clear prior verification state if present so stale results cannot leak into memory updates.
+            for stale_key in ("mira_verification_results", "mira_action_ids", "mira_action_started_at"):
+                if context.get_local(stale_key) is not None:
+                    consume_updates[stale_key] = None
+            context.update_local(consume_updates)
             for action in actions:
                 if action.status == "CONFIRM":
                     action.status = "CONTINUE"
@@ -1564,6 +1578,7 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 proc_name = str(context.get_local("application_process_name") or "")
                 win_info = context.get_local("application_window_info")
                 mira_verification_results = []
+                mira_action_ids = []
                 for idx, action in enumerate(actions):
                     ctrl_id = action.arguments.get("id") if action.arguments else None
                     ctrl_target = (annotation_dict or {}).get(ctrl_id) if ctrl_id is not None else None
@@ -1573,17 +1588,26 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                         control_target=ctrl_target,
                     )
                     exec_res = execution_results[idx] if idx < len(execution_results) else None
+                    bound_action_id = (
+                        mira_requests[idx].action_id
+                        if mira_requests and idx < len(mira_requests)
+                        else None
+                    )
                     vr = mira_verify_action(
                         tool_name=action.function,
                         arguments=action.arguments or {},
                         tool_type="action",
                         agent_name=getattr(agent, "name", "AppAgent"),
+                        action_id=bound_action_id,
                         target=target_ctx,
                         execution_result=exec_res,
                         action_started_at=action_started_at,
                     )
                     mira_verification_results.append(vr)
+                    mira_action_ids.append(vr.action_id)
                 context.set_local("mira_verification_results", mira_verification_results)
+                context.set_local("mira_action_ids", mira_action_ids)
+                context.set_local("mira_action_started_at", action_started_at)
 
             # Print action info
             action_info = ListActionCommandInfo(actions)
@@ -1870,7 +1894,9 @@ class AppMemoryUpdateStrategy(BaseProcessingStrategy):
 
             if mira_memory_enabled():
                 vr_list = context.get_local("mira_verification_results") or []
+                action_ids_list = context.get_local("mira_action_ids") or []
                 exec_results = context.get_local("execution_result") or []
+                started_at = context.get_local("mira_action_started_at")
                 subtask_text = str(context.get("subtask") or context.get("request") or "")
                 action_info = context.get_local("action_info")
                 actions_list = getattr(action_info, "actions", []) if action_info else []
@@ -1878,8 +1904,8 @@ class AppMemoryUpdateStrategy(BaseProcessingStrategy):
                 for idx, vr in enumerate(vr_list):
                     exec_res = exec_results[idx] if idx < len(exec_results) else None
                     exec_status = str(getattr(exec_res, "status", "")).lower()
-                    exec_ok = "success" in exec_status
-                    authorized = "skipped" not in exec_status and "blocked" not in str(
+                    exec_ok = exec_res is not None and "success" in exec_status
+                    authorized = exec_res is not None and "skipped" not in exec_status and "blocked" not in str(
                         getattr(exec_res, "error", "") or ""
                     ).lower()
                     action_obj = actions_list[idx] if idx < len(actions_list) else None
@@ -1888,6 +1914,7 @@ class AppMemoryUpdateStrategy(BaseProcessingStrategy):
                         if action_obj and getattr(action_obj, "action_string", "")
                         else str(getattr(vr, "verification_method", ""))
                     )
+                    expected_aid = action_ids_list[idx] if idx < len(action_ids_list) else None
                     written_results.append(
                         mira_record_memory(
                             task_description=subtask_text,
@@ -1897,10 +1924,16 @@ class AppMemoryUpdateStrategy(BaseProcessingStrategy):
                             execution_succeeded=exec_ok,
                             authorized=authorized,
                             verification_result=vr,
+                            expected_action_id=expected_aid,
+                            action_started_at=started_at,
                             provenance="ufo_app_agent",
                         )
                     )
                 context.set_local("mira_memory_write_results", written_results)
+                # Consume verification results once evaluated so they cannot be reused.
+                context.set_local("mira_verification_results", None)
+                context.set_local("mira_action_ids", None)
+                context.set_local("mira_action_started_at", None)
 
             self.logger.info("AppAgent memory update completed successfully")
 

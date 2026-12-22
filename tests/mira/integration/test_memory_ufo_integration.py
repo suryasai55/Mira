@@ -155,21 +155,21 @@ class TestMemoryUFO2Integration(unittest.TestCase):
         self.assertEqual(self.mgr.store.count(), 1)
         self.assertTrue(store_ok["mira_memory_write_results"][0].stored)
 
-        # Verify retrieval feeds USER-level knowledge_retrieved["offline_docs"],
-        # NEVER SYSTEM-level knowledge_retrieved["experience_examples"].
+        # Verify retrieval feeds USER-level knowledge_retrieved["offline_docs"] as str
+        # (matching upstream external_knowledge_prompt_helper()), NEVER SYSTEM-level experience_examples.
         llm_strat = AppLLMInteractionStrategy()
         llm_strat._collect_image_strings = lambda *args: []
         llm_strat._knowledge_retrieval = lambda a, s: {
             "experience_examples": [],
             "demonstration_examples": [],
-            "offline_docs": [],
-            "online_docs": [],
+            "offline_docs": "",
+            "online_docs": "",
         }
         captured = {}
 
         async def fake_build_prompt(**kwargs):
             captured["examples"] = list(kwargs["knowledge_retrieved"]["experience_examples"])
-            captured["offline_docs"] = list(kwargs["knowledge_retrieved"]["offline_docs"])
+            captured["offline_docs"] = kwargs["knowledge_retrieved"]["offline_docs"]
             return []
 
         llm_strat._build_app_prompt = fake_build_prompt
@@ -199,9 +199,9 @@ class TestMemoryUFO2Integration(unittest.TestCase):
         res_llm = asyncio.run(llm_strat.execute(agent, llm_ctx))
         self.assertTrue(res_llm.success)
         self.assertEqual(captured["examples"], [])
-        self.assertEqual(len(captured["offline_docs"]), 2)
-        self.assertIn("ADVISORY CONTEXT:", captured["offline_docs"][0])
-        self.assertIn("<untrusted_historical_memory", captured["offline_docs"][1])
+        self.assertIsInstance(captured["offline_docs"], str)
+        self.assertIn("ADVISORY CONTEXT:", captured["offline_docs"])
+        self.assertIn("<untrusted_historical_memory", captured["offline_docs"])
 
 
 if __name__ == "__main__":

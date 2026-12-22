@@ -68,6 +68,8 @@ class MemoryWriteCandidate(BaseModel):
     execution_succeeded: bool = False
     authorized: bool = False
     verification_result: Optional[VerificationResult] = None
+    expected_action_id: Optional[str] = None
+    action_started_at: Optional[float] = None
     provenance: str = "mira"
     metadata: Dict[str, Any] = Field(default_factory=dict)
 

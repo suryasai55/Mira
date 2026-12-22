@@ -122,23 +122,41 @@ class MemoryWriter:
         vr = candidate.verification_result
         if vr is None:
             return False, "Missing VerificationResult.", 0
+        if not (vr.action_id or "").strip():
+            return False, "VerificationResult is missing action_id provenance binding.", 0
+        if candidate.expected_action_id and vr.action_id.strip() != candidate.expected_action_id.strip():
+            return False, "VerificationResult action_id does not match the current execution.", 0
         if vr.verification_status != VerificationStatus.VERIFIED_SUCCESS:
             return (
                 False,
                 f"Verification status '{vr.verification_status.value}' is not VERIFIED_SUCCESS.",
                 0,
             )
+        if vr.contradictions:
+            return False, "VerificationResult contains unresolved contradictions.", 0
+        if vr.confidence < 0.7:
+            return False, f"VerificationResult confidence ({vr.confidence:.2f}) is below minimum threshold.", 0
 
-        reliable_evidence = [
-            ev
-            for ev in (vr.evidence or [])
+        app_lower = (candidate.app_context or "").strip().lower()
+        reliable_evidence = []
+        for ev in (vr.evidence or []):
             if (
-                ev.evidence_type not in _SUPPORTING_ONLY_TYPES
-                and not ev.stale
-                and ev.collection_error is None
-                and ev.reliability >= 0.7
-            )
-        ]
+                ev.evidence_type in _SUPPORTING_ONLY_TYPES
+                or ev.stale
+                or ev.collection_error is not None
+                or ev.reliability < 0.7
+            ):
+                continue
+            if candidate.action_started_at is not None and (
+                ev.collected_epoch <= 0.0 or ev.collected_epoch < candidate.action_started_at
+            ):
+                continue
+            ev_proc = ""
+            if isinstance(ev.target_identity, dict):
+                ev_proc = str(ev.target_identity.get("process_name") or "").strip().lower()
+            if app_lower and ev_proc and ev_proc != app_lower:
+                continue
+            reliable_evidence.append(ev)
         if not reliable_evidence:
             return False, "No reliable deterministic evidence attached to VerificationResult.", 0
 

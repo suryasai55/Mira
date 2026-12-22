@@ -326,6 +326,8 @@ def record_verified_memory(
     execution_succeeded: bool,
     authorized: bool,
     verification_result: Any,
+    expected_action_id: Optional[str] = None,
+    action_started_at: Optional[float] = None,
     provenance: str = "ufo_app_agent",
     metadata: Optional[Dict[str, Any]] = None,
 ):
@@ -342,6 +344,8 @@ def record_verified_memory(
             execution_succeeded=execution_succeeded,
             authorized=authorized,
             verification_result=verification_result,
+            expected_action_id=expected_action_id,
+            action_started_at=action_started_at,
             provenance=provenance,
             metadata=dict(metadata or {}),
         )
