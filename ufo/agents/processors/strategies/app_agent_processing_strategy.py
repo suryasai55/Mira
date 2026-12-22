@@ -903,6 +903,25 @@ class AppLLMInteractionStrategy(BaseProcessingStrategy):
 
             knowledge_retrieved = self._knowledge_retrieval(agent, subtask)
 
+            # MIRA Phase 2.3 contextual memory retrieval (default OFF).
+            from mira.integrations.ufo_adapter import (
+                is_memory_enabled as mira_memory_enabled,
+                retrieve_memories_for_prompt as mira_retrieve_memories,
+            )
+
+            if mira_memory_enabled():
+                mem_query = str(subtask or request or "").strip()
+                if mem_query:
+                    mem_items = mira_retrieve_memories(
+                        query=mem_query,
+                        app_context=str(application_process_name or ""),
+                    )
+                    if mem_items:
+                        knowledge_retrieved.setdefault("experience_examples", []).extend(
+                            mem_items
+                        )
+                        context.set_local("mira_retrieved_memories", mem_items)
+
             # Step 3: Build comprehensive prompt
             self.logger.info("Building App Agent prompt with control information")
             prompt_message = await self._build_app_prompt(
@@ -1840,6 +1859,46 @@ class AppMemoryUpdateStrategy(BaseProcessingStrategy):
 
             # Step 5: Update structural logs
             self._update_structural_logs(context, memory_item)
+
+            # MIRA Phase 2.3 verified long-term memory write (default OFF).
+            from mira.integrations.ufo_adapter import (
+                is_memory_enabled as mira_memory_enabled,
+                record_verified_memory as mira_record_memory,
+            )
+
+            if mira_memory_enabled():
+                vr_list = context.get_local("mira_verification_results") or []
+                exec_results = context.get_local("execution_result") or []
+                subtask_text = str(context.get("subtask") or context.get("request") or "")
+                action_info = context.get_local("action_info")
+                actions_list = getattr(action_info, "actions", []) if action_info else []
+                written_results = []
+                for idx, vr in enumerate(vr_list):
+                    exec_res = exec_results[idx] if idx < len(exec_results) else None
+                    exec_status = str(getattr(exec_res, "status", "")).lower()
+                    exec_ok = "success" in exec_status
+                    authorized = "skipped" not in exec_status and "blocked" not in str(
+                        getattr(exec_res, "error", "") or ""
+                    ).lower()
+                    action_obj = actions_list[idx] if idx < len(actions_list) else None
+                    summary = (
+                        action_obj.action_string
+                        if action_obj and getattr(action_obj, "action_string", "")
+                        else str(getattr(vr, "verification_method", ""))
+                    )
+                    written_results.append(
+                        mira_record_memory(
+                            task_description=subtask_text,
+                            app_context=str(application_process_name or ""),
+                            verified_outcome=str(getattr(vr, "observed_outcome", "")),
+                            execution_summary=summary,
+                            execution_succeeded=exec_ok,
+                            authorized=authorized,
+                            verification_result=vr,
+                            provenance="ufo_app_agent",
+                        )
+                    )
+                context.set_local("mira_memory_write_results", written_results)
 
             self.logger.info("AppAgent memory update completed successfully")
 

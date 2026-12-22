@@ -2,9 +2,16 @@
 # All feature flags default to false so original UFO2 baseline behavior is preserved.
 
 enable_risk_engine: false
-enable_memory: false        # Reserved for Phase 2.3+ (not implemented yet)
+enable_memory: false        # Phase 2.3 Contextual Long-Term Memory
 enable_verification: false  # Phase 2.2 Evidence-Based Verification Engine
 enable_recovery: false      # Reserved for Phase 2.4+ (not implemented yet)
+
+memory:
+  db_path: "logs/mira_memory/memories.sqlite"
+  index_path: "logs/mira_memory/memories.faiss"
+  model_name: "all-MiniLM-L6-v2"
+  default_top_k: 3
+  min_similarity: 0.35
 
 verification:
   max_file_read_bytes: 262144

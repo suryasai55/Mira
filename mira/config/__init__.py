@@ -14,6 +14,13 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "enable_memory": False,
     "enable_verification": False,
     "enable_recovery": False,
+    "memory": {
+        "db_path": "logs/mira_memory/memories.sqlite",
+        "index_path": "logs/mira_memory/memories.faiss",
+        "model_name": "all-MiniLM-L6-v2",
+        "default_top_k": 3,
+        "min_similarity": 0.35,
+    },
     "verification": {
         "max_file_read_bytes": 262144,
     },

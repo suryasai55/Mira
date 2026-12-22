@@ -246,3 +246,95 @@ def verify_action(
         action_started_at=action_started_at,
         screenshot_path=screenshot_path,
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.3 Contextual Long-Term Memory runtime hooks (default OFF)
+# ---------------------------------------------------------------------------
+
+_memory_override_enabled: Optional[bool] = None
+_shared_memory_manager: Optional[Any] = None
+
+
+def is_memory_enabled() -> bool:
+    """Return whether MIRA's Contextual Long-Term Memory is active (defaults to False)."""
+    if _memory_override_enabled is not None:
+        return _memory_override_enabled
+    return bool(load_mira_config().get("enable_memory", False))
+
+
+def set_memory_runtime(
+    *,
+    enabled: Optional[bool] = None,
+    memory_manager: Optional[Any] = None,
+) -> None:
+    """Test/runtime hook to toggle long-term memory without mutating mira_config.yaml."""
+    global _memory_override_enabled, _shared_memory_manager
+    with _lock:
+        _memory_override_enabled = enabled
+        _shared_memory_manager = memory_manager
+
+
+def reset_memory_runtime() -> None:
+    """Reset memory runtime overrides back to YAML config defaults."""
+    set_memory_runtime(enabled=None, memory_manager=None)
+
+
+def get_memory_manager():
+    """Return shared MemoryManager initialized from mira_config.yaml."""
+    global _shared_memory_manager
+    with _lock:
+        if _shared_memory_manager is None:
+            from mira.memory.memory_manager import MemoryManager
+
+            cfg = load_mira_config().get("memory", {})
+            _shared_memory_manager = MemoryManager(
+                db_path=cfg.get("db_path", "logs/mira_memory/memories.sqlite"),
+                index_path=cfg.get("index_path", "logs/mira_memory/memories.faiss"),
+                model_name=cfg.get("model_name", "all-MiniLM-L6-v2"),
+                default_top_k=int(cfg.get("default_top_k", 3)),
+                min_similarity=float(cfg.get("min_similarity", 0.35)),
+            )
+        return _shared_memory_manager
+
+
+def retrieve_memories_for_prompt(
+    *,
+    query: str,
+    app_context: str = "",
+    top_k: Optional[int] = None,
+) -> list[str]:
+    """Retrieve and format verified long-term memories for planner prompt injection."""
+    mgr = get_memory_manager()
+    items = mgr.retrieve(query, app_context=app_context, top_k=top_k)
+    return mgr.format_for_planner(items)
+
+
+def record_verified_memory(
+    *,
+    task_description: str,
+    app_context: str,
+    verified_outcome: str,
+    execution_summary: str,
+    execution_succeeded: bool,
+    authorized: bool,
+    verification_result: Any,
+    provenance: str = "ufo_app_agent",
+    metadata: Optional[Dict[str, Any]] = None,
+):
+    """Evaluate and persist an experience via MemoryManager (only verified successes admitted)."""
+    from mira.memory.models import MemoryCategory, MemoryWriteCandidate
+
+    candidate = MemoryWriteCandidate(
+        task_description=task_description,
+        task_category=MemoryCategory.EPISODIC,
+        app_context=app_context,
+        verified_outcome=verified_outcome,
+        execution_summary=execution_summary,
+        execution_succeeded=execution_succeeded,
+        authorized=authorized,
+        verification_result=verification_result,
+        provenance=provenance,
+        metadata=dict(metadata or {}),
+    )
+    return get_memory_manager().store_verified_experience(candidate)
