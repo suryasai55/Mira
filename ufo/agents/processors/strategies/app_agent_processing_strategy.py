@@ -1609,9 +1609,9 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 context.set_local("mira_action_ids", mira_action_ids)
                 context.set_local("mira_action_started_at", action_started_at)
 
-                # MIRA Phase 2.4 bounded recovery (default OFF; risk-gated & freshly verified).
+                # MIRA Phase 2.4 / 2.4.1 bounded recovery wired to UFO2 CommandDispatcher (default OFF).
                 from mira.integrations.ufo_adapter import (
-                    attempt_recovery as mira_attempt_recovery,
+                    attempt_recovery_async as mira_attempt_recovery_async,
                     build_action_request as mira_build_action_request,
                     is_recovery_enabled as mira_recovery_enabled,
                 )
@@ -1619,6 +1619,11 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
 
                 if mira_recovery_enabled():
                     mira_recovery_results = []
+                    expected_hwnd = None
+                    if win_info is not None:
+                        raw_hwnd = getattr(win_info, "handle", None)
+                        if isinstance(raw_hwnd, int):
+                            expected_hwnd = raw_hwnd
                     for idx, vr in enumerate(mira_verification_results):
                         if vr.verification_status == MiraVerificationStatus.VERIFIED_SUCCESS:
                             continue
@@ -1639,10 +1644,12 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                             target=target_ctx,
                         )
                         exec_res = execution_results[idx] if idx < len(execution_results) else None
-                        rec_res = mira_attempt_recovery(
+                        rec_res = await mira_attempt_recovery_async(
                             original_request=orig_req,
                             original_verification=vr,
                             execution_result=exec_res,
+                            command_dispatcher=command_dispatcher,
+                            expected_handle=expected_hwnd,
                         )
                         if rec_res is not None:
                             mira_recovery_results.append(rec_res)

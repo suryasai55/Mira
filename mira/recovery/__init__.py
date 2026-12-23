@@ -18,20 +18,28 @@ from mira.recovery.strategy_registry import (
     SAFE_IDEMPOTENT_TOOLS,
     RecoveryStrategyRegistry,
 )
+from mira.recovery.ufo_executor import (
+    REGISTERED_RECOVERY_TOOLS,
+    RecoveryExecutionError,
+    UFORecoveryExecutor,
+)
 
 __all__ = [
     "HARD_MAX_RECOVERY_ATTEMPTS",
     "NON_RECOVERABLE_CATEGORIES",
+    "REGISTERED_RECOVERY_TOOLS",
     "SAFE_IDEMPOTENT_TOOLS",
     "FailureCategory",
     "FailureClassifier",
     "RecoveryAttemptRecord",
     "RecoveryConfig",
     "RecoveryDecision",
+    "RecoveryExecutionError",
     "RecoveryManager",
     "RecoveryPlan",
     "RecoveryPolicy",
     "RecoveryResult",
     "RecoveryStrategyRegistry",
     "RecoveryStrategySpec",
+    "UFORecoveryExecutor",
 ]

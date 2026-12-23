@@ -430,3 +430,46 @@ def attempt_recovery(
     except Exception as exc:
         logger.warning("MIRA recovery failed safely (stopping recovery): %s", exc)
         return None
+
+
+async def attempt_recovery_async(
+    *,
+    original_request: ActionRequest,
+    original_verification: Any,
+    execution_result: Any = None,
+    error_text: str = "",
+    command_dispatcher: Optional[Any] = None,
+    expected_handle: Optional[int] = None,
+    executor_fn: Optional[Any] = None,
+    approval_callback: Optional[Any] = None,
+    is_recovery_action: bool = False,
+    window_provider: Optional[Any] = None,
+    process_provider: Optional[Any] = None,
+):
+    """Run async bounded recovery wired to UFO2's CommandDispatcher via UFORecoveryExecutor."""
+    try:
+        from mira.recovery.ufo_executor import UFORecoveryExecutor
+
+        mgr = get_recovery_manager()
+        resolved_executor = executor_fn
+        if resolved_executor is None and command_dispatcher is not None:
+            adapter = UFORecoveryExecutor(
+                command_dispatcher,
+                window_provider=window_provider,
+                process_provider=process_provider,
+                expected_handle=expected_handle,
+                timeout_seconds=min(float(mgr.policy.config.timeout_seconds), 15.0),
+            )
+            resolved_executor = adapter.execute_async
+        return await mgr.recover_async(
+            original_request=original_request,
+            original_verification=original_verification,
+            execution_result=execution_result,
+            error_text=error_text,
+            executor_fn=resolved_executor,
+            approval_callback=approval_callback,
+            is_recovery_action=is_recovery_action,
+        )
+    except Exception as exc:
+        logger.warning("MIRA async recovery failed safely (stopping recovery): %s", exc)
+        return None
