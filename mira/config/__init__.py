@@ -24,6 +24,26 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "verification": {
         "max_file_read_bytes": 262144,
     },
+    "recovery": {
+        "max_attempts": 2,
+        "timeout_seconds": 30,
+        "allowed_categories": [
+            "STALE_CONTROL",
+            "FOCUS_LOST",
+            "INPUT_MISMATCH",
+            "TOOL_ERROR",
+            "PROCESS_NOT_FOUND",
+            "WINDOW_NOT_FOUND",
+        ],
+        "strategy_retry_limits": {
+            "refresh_uia_controls": 2,
+            "revalidate_and_focus_window": 1,
+            "inspect_ui_state_no_retype": 1,
+            "retry_safe_idempotent_action": 1,
+            "verify_process_exit_state": 1,
+            "refresh_desktop_windows": 1,
+        },
+    },
     "risk_engine": {
         "approval_ttl_seconds": 120,
         "audit_log_path": "logs/mira_audit.jsonl",

@@ -4,7 +4,25 @@
 enable_risk_engine: false
 enable_memory: false        # Phase 2.3 Contextual Long-Term Memory
 enable_verification: false  # Phase 2.2 Evidence-Based Verification Engine
-enable_recovery: false      # Reserved for Phase 2.4+ (not implemented yet)
+enable_recovery: false      # Phase 2.4 Bounded Recovery Engine
+
+recovery:
+  max_attempts: 2
+  timeout_seconds: 30
+  allowed_categories:
+    - STALE_CONTROL
+    - FOCUS_LOST
+    - INPUT_MISMATCH
+    - TOOL_ERROR
+    - PROCESS_NOT_FOUND
+    - WINDOW_NOT_FOUND
+  strategy_retry_limits:
+    refresh_uia_controls: 2
+    revalidate_and_focus_window: 1
+    inspect_ui_state_no_retype: 1
+    retry_safe_idempotent_action: 1
+    verify_process_exit_state: 1
+    refresh_desktop_windows: 1
 
 memory:
   db_path: "logs/mira_memory/memories.sqlite"

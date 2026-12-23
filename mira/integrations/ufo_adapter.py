@@ -353,3 +353,80 @@ def record_verified_memory(
     except Exception as exc:
         logger.warning("MIRA memory write failed safely (continuing normally): %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.4 Bounded Recovery runtime hooks (default OFF)
+# ---------------------------------------------------------------------------
+
+_recovery_override_enabled: Optional[bool] = None
+_shared_recovery_manager: Optional[Any] = None
+
+
+def is_recovery_enabled() -> bool:
+    """Return whether MIRA's Bounded Recovery Engine is active (defaults to False)."""
+    if _recovery_override_enabled is not None:
+        return _recovery_override_enabled
+    return bool(load_mira_config().get("enable_recovery", False))
+
+
+def set_recovery_runtime(
+    *,
+    enabled: Optional[bool] = None,
+    recovery_manager: Optional[Any] = None,
+) -> None:
+    """Test/runtime hook to toggle bounded recovery without mutating mira_config.yaml."""
+    global _recovery_override_enabled, _shared_recovery_manager
+    with _lock:
+        _recovery_override_enabled = enabled
+        _shared_recovery_manager = recovery_manager
+
+
+def reset_recovery_runtime() -> None:
+    """Reset recovery runtime overrides back to YAML config defaults."""
+    set_recovery_runtime(enabled=None, recovery_manager=None)
+
+
+def get_recovery_manager():
+    """Return shared RecoveryManager initialized from validated mira_config.yaml."""
+    global _shared_recovery_manager
+    with _lock:
+        if _shared_recovery_manager is None:
+            from mira.recovery.models import RecoveryConfig
+            from mira.recovery.recovery_manager import RecoveryManager
+
+            raw_cfg = load_mira_config().get("recovery", {}) or {}
+            rec_cfg = RecoveryConfig(**raw_cfg)
+            _shared_recovery_manager = RecoveryManager(
+                risk_engine=get_risk_engine(),
+                verifier=get_verifier(),
+                config=rec_cfg,
+            )
+        return _shared_recovery_manager
+
+
+def attempt_recovery(
+    *,
+    original_request: ActionRequest,
+    original_verification: Any,
+    execution_result: Any = None,
+    error_text: str = "",
+    executor_fn: Optional[Any] = None,
+    approval_callback: Optional[Any] = None,
+    is_recovery_action: bool = False,
+):
+    """Run bounded, risk-gated, verified recovery safely (never crashes UFO2)."""
+    try:
+        mgr = get_recovery_manager()
+        return mgr.recover(
+            original_request=original_request,
+            original_verification=original_verification,
+            execution_result=execution_result,
+            error_text=error_text,
+            executor_fn=executor_fn,
+            approval_callback=approval_callback,
+            is_recovery_action=is_recovery_action,
+        )
+    except Exception as exc:
+        logger.warning("MIRA recovery failed safely (stopping recovery): %s", exc)
+        return None

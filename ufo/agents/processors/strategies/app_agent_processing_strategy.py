@@ -1609,6 +1609,54 @@ class AppActionExecutionStrategy(BaseProcessingStrategy):
                 context.set_local("mira_action_ids", mira_action_ids)
                 context.set_local("mira_action_started_at", action_started_at)
 
+                # MIRA Phase 2.4 bounded recovery (default OFF; risk-gated & freshly verified).
+                from mira.integrations.ufo_adapter import (
+                    attempt_recovery as mira_attempt_recovery,
+                    build_action_request as mira_build_action_request,
+                    is_recovery_enabled as mira_recovery_enabled,
+                )
+                from mira.verification.schemas import VerificationStatus as MiraVerificationStatus
+
+                if mira_recovery_enabled():
+                    mira_recovery_results = []
+                    for idx, vr in enumerate(mira_verification_results):
+                        if vr.verification_status == MiraVerificationStatus.VERIFIED_SUCCESS:
+                            continue
+                        action = actions[idx]
+                        ctrl_id = action.arguments.get("id") if action.arguments else None
+                        ctrl_target = (annotation_dict or {}).get(ctrl_id) if ctrl_id is not None else None
+                        target_ctx = mira_build_target_context(
+                            process_name=proc_name,
+                            window_info=win_info,
+                            control_target=ctrl_target,
+                        )
+                        orig_req = mira_build_action_request(
+                            tool_name=action.function,
+                            arguments=action.arguments or {},
+                            tool_type="action",
+                            agent_name=getattr(agent, "name", "AppAgent"),
+                            action_id=mira_action_ids[idx],
+                            target=target_ctx,
+                        )
+                        exec_res = execution_results[idx] if idx < len(execution_results) else None
+                        rec_res = mira_attempt_recovery(
+                            original_request=orig_req,
+                            original_verification=vr,
+                            execution_result=exec_res,
+                        )
+                        if rec_res is not None:
+                            mira_recovery_results.append(rec_res)
+                            if (
+                                rec_res.recovered
+                                and rec_res.memory_eligible
+                                and rec_res.final_verification is not None
+                            ):
+                                mira_verification_results[idx] = rec_res.final_verification
+                                mira_action_ids[idx] = rec_res.final_verification.action_id
+                    context.set_local("mira_recovery_results", mira_recovery_results)
+                    context.set_local("mira_verification_results", mira_verification_results)
+                    context.set_local("mira_action_ids", mira_action_ids)
+
             # Print action info
             action_info = ListActionCommandInfo(actions)
             action_info.color_print()
